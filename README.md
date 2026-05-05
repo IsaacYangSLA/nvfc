@@ -1,5 +1,5 @@
 # nvfc
-The **N**ew **V**ersion of the **F**ree-style machine-**L**earning **O**pen **P**latform **S**ystem
+The **N**ew **V**ersion of **F**ederated **C**omputing
 
 # Key concepts
 

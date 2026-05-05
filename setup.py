@@ -16,7 +16,7 @@ setup(
     name=package_name,
     version=versioneer.get_version(),
     cmdclass=versioneer.get_cmdclass(),
-    description="The New Version of the Free-style machine-Learning Open Platform System",
+    description="The New Version of Federated Computing",
     url="https://github.com/IsaacYangSLA/nvfc",
     package_dir={"nvfc": "nvfc"},
     packages=find_packages(
