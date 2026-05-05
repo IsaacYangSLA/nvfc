@@ -279,8 +279,8 @@ func (cfg S3Config) baseEndpoint(bucket string) (*url.URL, bool, error) {
 		if err != nil {
 			return nil, false, err
 		}
-		if parsed.Host == "" && parsed.Path != "" {
-			parsed, err = url.Parse("https://" + cfg.EndpointURL)
+		if parsed.Host == "" {
+			parsed, err = url.Parse("https://" + strings.TrimPrefix(cfg.EndpointURL, "//"))
 			if err != nil {
 				return nil, false, err
 			}
