@@ -5,14 +5,15 @@ from flask import Blueprint, current_app, jsonify, request
 from ..utils.blob_store import BlobStoreConfigurationError, BlobStoreManager
 from .managers import (
     CertAdm,
+    ExpAdm,
     PlanAdm,
     StudyAdm,
-    ExpAdm,
     SubmissionManager,
     SystemManager,
     VitalSignManager,
 )
 
+system = Blueprint("system", __name__, url_prefix="/api/v1")
 submission = Blueprint("submission", __name__, url_prefix="/api/v1/submission")
 s3 = Blueprint("s3", __name__, url_prefix="/api/v1/s3")
 admin = Blueprint("admin", __name__, url_prefix="/api/v1/admin")
@@ -87,6 +88,11 @@ def error_response(message, status_code=400):
     return jsonify({"status": "error", "message": message}), status_code
 
 
+@system.route("/healthz")
+def healthz():
+    return jsonify({"status": "success"})
+
+
 @submission.route("", methods=["GET", "POST"])
 def submit():
     key_tuple = get_mandatory_headers(request.headers)
@@ -102,13 +108,15 @@ def submit():
     req.pop("exp_name", None)
     result = SubmissionManager.insert_entry(exp_name, *key_tuple, **req)
     if result is None:
-        return jsonify({"status": "error"})
+        return error_response("Unable to register submission.")
     return jsonify({"status": "success", "submission": result})
 
 
 @submission.route("/<sub_id>/custom_field")
 def get_custom_field(sub_id):
     custom_field = SubmissionManager.get_custom_field(sub_id)
+    if custom_field is None:
+        return error_response("Submission was not found.", status_code=404)
     return jsonify({"status": "success", "custom_field": custom_field})
 
 
@@ -141,21 +149,24 @@ def get_root():
 
 @admin.route("/provision", methods=["POST"])
 def provision():
-    req = request.json
+    req = request.get_json(silent=True) or {}
     issuer = req.pop("issuer", None)
     subject = req.pop("subject", "")
-    result = CertManager.store_new_entry(issuer, subject, **req)
+    try:
+        result = CertAdm.store_new_entry(issuer, subject, **req)
+    except (RuntimeError, ValueError) as exc:
+        return error_response(str(exc))
     if result is None:
-        return jsonify({"status": "error"})
+        return error_response("Unable to provision certificate.")
     return jsonify(
         {
             "status": "success",
-            "certificate": {"cert": result.s_crt.decode("utf-8"), "key": result.s_prv.decode("utf-8")},
+            "certificate": {"cert": result.s_crt, "key": result.s_prv},
         }
     )
 
 
-@admin.route("/refresh")
+@admin.route("/refresh", methods=["GET", "POST"])
 def refresh():
     SystemManager.init_backend()
     return jsonify({"status": "success"})
@@ -163,64 +174,67 @@ def refresh():
 
 @admin.route("/plan", methods=["POST"])
 def add_plan():
-    req = request.json
-    result = PlanManager.store_new_entry(**req)
+    req = request.get_json(silent=True) or {}
+    result = PlanAdm.insert_entry(**req)
     if result is None:
-        return jsonify({"status": "error"})
+        return error_response("Unable to add plan.")
     return jsonify({"status": "success", "plan": result})
 
 
 @admin.route("/seed", methods=["POST"])
 def seed():
-    req = request.json
+    req = request.get_json(silent=True) or {}
     project = req.get("project")
-    study = req.get("study")
-    participants = req.get("participants")
-    result = SeedManager.store_new_entry(project=project, study=study, participants=participants)
+    study = req.get("study") or req.get("study_name")
+    result = StudyAdm.upsert(project, study, req.get("participants"))
     if result is None:
-        return jsonify({"status": "error"})
-    return jsonify({"status": "success", "project": result})
+        return error_response("project and study are required.")
+    return jsonify({"status": "success", "project": project, "study": result})
 
 
 @admin.route("/study", methods=["POST"])
 def add_study():
-    headers = request.headers
-    project = headers.get("X-Project")
-    if not project:
-        return jsonify({"status": "error"})
-    req = request.json
-    result = StudyManager.new_entry(project=project, **req)
+    req = request.get_json(silent=True) or {}
+    project = request.headers.get("X-Project") or req.get("project")
+    study = req.get("study") or req.get("study_name") or req.get("name")
+    result = StudyAdm.upsert(project, study, req.get("participants"))
     if result is None:
-        return jsonify({"status": "error"})
+        return error_response("project and study are required.")
     return jsonify({"status": "success", "study": result})
+
+
+@admin.route("/experiment", methods=["POST"])
+def add_experiment():
+    req = request.get_json(silent=True) or {}
+    project = request.headers.get("X-Project") or req.get("project") or req.get("project_name")
+    study = request.headers.get("X-Study") or req.get("study") or req.get("study_name")
+    experiment = req.get("experiment") or req.get("exp_name") or req.get("name")
+    if not (project and study and experiment):
+        return error_response("project, study, and experiment are required.")
+    result = ExpAdm.insert_entry(experiment, study, project, participants=req.get("participants"))
+    if result is None:
+        return error_response("Unable to add experiment.")
+    return jsonify({"status": "success", "experiment": result})
 
 
 @routine.route("/vital_sign", methods=["POST"])
 def vital_sign():
-    headers = request.headers
-    project = headers.get("X-Project")
-    if not project:
-        return jsonify({"status": "error"})
-    study = headers.get("X-Study")
-    if not study:
-        return jsonify({"status": "error"})
-    pct = headers.get("X-Pct")
-    if not pct:
-        return jsonify({"status": "error"})
-    req = request.json
-    key_tuple = (
-        project,
-        study,
-        pct,
-    )
+    key_tuple = get_mandatory_headers(request.headers)
+    if not key_tuple:
+        return error_response("X-Project, X-Study, and X-Pct headers are required.")
+    req = request.get_json(silent=True) or {}
     result = VitalSignManager.insert_entry(*key_tuple, **req)
     if result is None:
-        return jsonify({"status": "error"})
-    exp = ExpAdm.get_current_exp(study, pct)
-    result = PlanAdm.get_current_plan(exp.name, study_name=study, project_name=project)
-    if result is None:
-        return jsonify({"status": "error", "plan": None})
-    return jsonify({"status": "success", "plan": result})
+        return error_response("Unknown participant.")
+    project, study, pct = key_tuple
+    exp_name = get_experiment_name(req)
+    if not exp_name:
+        exp = ExpAdm.get_current_exp(study, pct)
+        if exp is None:
+            return jsonify({"status": "success", "plan": None})
+        exp_name = exp.name
+    plan = PlanAdm.get_current_plan(exp_name, study_name=study, project_name=project)
+    return jsonify({"status": "success", "plan": plan})
 
 
 @s3.route("", methods=["POST"])

@@ -1,45 +1,55 @@
-from datetime import datetime
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import List, Optional
+
+from sqlalchemy import Column, DateTime, ForeignKey, String, Table, Text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from . import db
 
-# from sqlalchemy_mixins import AllFeaturesMixin
 
-######### Models #########
-# class BaseModel(db.Model, AllFeaturesMixin):
-#     __abstract__ = True
-#     pass
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
 
 
-parents_table = db.Table(
+parents_table = Table(
     "parents_table",
-    db.Column("parent_id", db.String(40), db.ForeignKey("submission.id")),
-    db.Column("child_id", db.String(40), db.ForeignKey("submission.id")),
+    db.metadata,
+    Column("parent_id", String(40), ForeignKey("submission.id"), primary_key=True),
+    Column("child_id", String(40), ForeignKey("submission.id"), primary_key=True),
 )
 
 
-study_participant_table = db.Table(
+study_participant_table = Table(
     "study_participant_table",
-    db.Column("study_id", db.Integer, db.ForeignKey("study.id"), primary_key=True),
-    db.Column("participant_id", db.Integer, db.ForeignKey("participant.id"), primary_key=True),
+    db.metadata,
+    Column("study_id", ForeignKey("study.id"), primary_key=True),
+    Column("participant_id", ForeignKey("participant.id"), primary_key=True),
 )
 
 
-class CommonMixin(object):
-    id = db.Column(db.Integer, primary_key=True)
-    name = db.Column(db.String(25))
-    description = db.Column(db.String(256))
-    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
-    updated_at = db.Column(db.DateTime, onupdate=datetime.utcnow)
-
-
-class CustomFieldMixin(object):
-    id = db.Column(db.Integer, primary_key=True)
-    key_name = db.Column(db.String(25))
-    value_type = db.Column(db.String(25))
-    value_string = db.Column(db.String(25))
+class AsDictMixin:
+    def asdict(self):
+        return {c.name: getattr(self, c.name) for c in self.__table__.columns}
 
     def __repr__(self):
-        return str(self.asdict())
+        return f"<{type(self).__name__} {self.asdict()}>"
+
+
+class CommonMixin(AsDictMixin):
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[Optional[str]] = mapped_column(String(25))
+    description: Mapped[Optional[str]] = mapped_column(String(256))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), onupdate=utcnow)
+
+
+class CustomFieldMixin(AsDictMixin):
+    id: Mapped[int] = mapped_column(primary_key=True)
+    key_name: Mapped[Optional[str]] = mapped_column(String(25))
+    value_type: Mapped[Optional[str]] = mapped_column(String(25))
+    value_string: Mapped[Optional[str]] = mapped_column(String(256))
 
 
 """
@@ -63,123 +73,113 @@ query, but good for monitoring/dashboard.
 """
 
 
-class Submission(db.Model):
-    id = db.Column(db.String(40), primary_key=True)
-    pct_id = db.Column(db.Integer, db.ForeignKey("participant.id"), nullable=False)
-    exp_id = db.Column(db.Integer, db.ForeignKey("experiment.id"), nullable=False)
-    state = db.Column(db.String(10), nullable=False)
-    blob_id = db.Column(db.String(40), index=True)
-    parents = db.relationship(
-        "Submission",
-        secondary=parents_table,
-        primaryjoin=id == parents_table.c.child_id,
-        secondaryjoin=id == parents_table.c.parent_id,
-        lazy=False,
-        backref=db.backref("children"),
-    )
-    custom_field_list = db.relationship("SubmissionCustomField", lazy=True, backref=db.backref("submission"))
-    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
-    updated_at = db.Column(db.DateTime, onupdate=datetime.utcnow)
+class Submission(AsDictMixin, db.Model):
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    pct_id: Mapped[int] = mapped_column(ForeignKey("participant.id"))
+    exp_id: Mapped[int] = mapped_column(ForeignKey("experiment.id"))
+    state: Mapped[str] = mapped_column(String(10))
+    blob_id: Mapped[Optional[str]] = mapped_column(String(40), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), onupdate=utcnow)
 
-    def asdict(self):
-        return {c.name: getattr(self, c.name) for c in self.__table__.columns}
+    parents: Mapped[List[Submission]] = relationship(
+        secondary=parents_table,
+        primaryjoin=lambda: Submission.id == parents_table.c.child_id,
+        secondaryjoin=lambda: Submission.id == parents_table.c.parent_id,
+        back_populates="children",
+    )
+    children: Mapped[List[Submission]] = relationship(
+        secondary=parents_table,
+        primaryjoin=lambda: Submission.id == parents_table.c.parent_id,
+        secondaryjoin=lambda: Submission.id == parents_table.c.child_id,
+        back_populates="parents",
+    )
+    custom_field_list: Mapped[List[SubmissionCustomField]] = relationship(back_populates="submission")
+    participant: Mapped[Participant] = relationship(back_populates="submissions")
+    experiment: Mapped[Experiment] = relationship(back_populates="submissions")
 
 
 class SubmissionCustomField(CustomFieldMixin, db.Model):
-    sub_id = db.Column(db.Integer, db.ForeignKey("submission.id"), nullable=False)
-
-    def asdict(self):
-        return {c.name: getattr(self, c.name) for c in self.__table__.columns}
+    sub_id: Mapped[str] = mapped_column(String(40), ForeignKey("submission.id"))
+    submission: Mapped[Submission] = relationship(back_populates="custom_field_list")
 
 
 # One project has one sub-ca cert
 class Project(CommonMixin, db.Model):
-    cert_id = db.Column(db.Integer, db.ForeignKey("certificate.id"), nullable=False)
-    certificate = db.relationship("Certificate", lazy=True, uselist=False)
-    studies = db.relationship("Study", lazy=True, backref="project")
-    participants = db.relationship("Participant", lazy="dynamic", backref=db.backref("project", uselist=False))
-
-    def asdict(self):
-        return {c.name: getattr(self, c.name) for c in self.__table__.columns}
+    cert_id: Mapped[Optional[int]] = mapped_column(ForeignKey("certificate.id"))
+    certificate: Mapped[Optional[Certificate]] = relationship()
+    studies: Mapped[List[Study]] = relationship(back_populates="project")
+    participants: Mapped[List[Participant]] = relationship(back_populates="project")
 
 
 class Study(CommonMixin, db.Model):
-    project_id = db.Column(db.Integer, db.ForeignKey("project.id"), nullable=False)
-    participants = db.relationship(
-        "Participant", secondary=study_participant_table, lazy="subquery", backref=db.backref("studies", lazy=False)
-    )
-    blob_id = db.Column(db.String(40))
-    experiments = db.relationship("Experiment", lazy=True, backref=db.backref("study", uselist=False))
+    project_id: Mapped[int] = mapped_column(ForeignKey("project.id"))
+    blob_id: Mapped[Optional[str]] = mapped_column(String(40))
+    project: Mapped[Project] = relationship(back_populates="studies")
+    participants: Mapped[List[Participant]] = relationship(secondary=study_participant_table, back_populates="studies")
+    experiments: Mapped[List[Experiment]] = relationship(back_populates="study")
 
     def asdict(self):
-        base_dict = {c.name: getattr(self, c.name) for c in self.__table__.columns}
-        base_dict.update({"participants": self.participants})
+        base_dict = super().asdict()
+        base_dict.update({"participants": list(self.participants)})
         return base_dict
 
 
 class ParticipantRole(CommonMixin, db.Model):
-    pct_id = db.Column(db.Integer, db.ForeignKey("participant.id"), nullable=False)
-    role = db.Column(db.String(10))
-    exp_id = db.Column(db.Integer, db.ForeignKey("experiment.id"), nullable=False)
+    pct_id: Mapped[int] = mapped_column(ForeignKey("participant.id"))
+    role: Mapped[Optional[str]] = mapped_column(String(10))
+    exp_id: Mapped[int] = mapped_column(ForeignKey("experiment.id"))
+    experiment: Mapped[Experiment] = relationship(back_populates="participant_roles")
 
 
 class Experiment(CommonMixin, db.Model):
-    study_id = db.Column(db.Integer, db.ForeignKey("study.id"), nullable=False)
-    plans = db.relationship("Plan", lazy=True, backref=db.backref("experiment"))
-    blob_id = db.Column(db.String(40))
-    participant_roles = db.relationship("ParticipantRole", lazy=True, backref=db.backref("experiment"))
-    submissions = db.relationship("Submission", lazy=True, backref=db.backref("experiment", uselist=False))
+    study_id: Mapped[int] = mapped_column(ForeignKey("study.id"))
+    blob_id: Mapped[Optional[str]] = mapped_column(String(40))
+    study: Mapped[Study] = relationship(back_populates="experiments")
+    plans: Mapped[List[Plan]] = relationship(back_populates="experiment")
+    participant_roles: Mapped[List[ParticipantRole]] = relationship(back_populates="experiment")
+    submissions: Mapped[List[Submission]] = relationship(back_populates="experiment")
 
 
 class Participant(CommonMixin, db.Model):
-    cert_id = db.Column(db.Integer, db.ForeignKey("certificate.id"), nullable=False)
-    certificate = db.relationship("Certificate", lazy=True, uselist=False)
-    vital_signs = db.relationship("VitalSign", lazy=True, backref=db.backref("participant", uselist=False))
-    project_id = db.Column(db.Integer, db.ForeignKey("project.id"), nullable=False)
-    submissions = db.relationship("Submission", lazy=True, backref=db.backref("participant", uselist=False))
-
-    def asdict(self):
-        return {c.name: getattr(self, c.name) for c in self.__table__.columns}
+    cert_id: Mapped[Optional[int]] = mapped_column(ForeignKey("certificate.id"))
+    project_id: Mapped[int] = mapped_column(ForeignKey("project.id"))
+    certificate: Mapped[Optional[Certificate]] = relationship()
+    project: Mapped[Project] = relationship(back_populates="participants")
+    studies: Mapped[List[Study]] = relationship(secondary=study_participant_table, back_populates="participants")
+    vital_signs: Mapped[List[VitalSign]] = relationship(back_populates="participant")
+    submissions: Mapped[List[Submission]] = relationship(back_populates="participant")
 
 
 # Root CA does not change and must be pre-provisioned.
 # Tracker cert has to be pre-provisioned before running.
 # TODO: tools to generate such information to be inserted to DB.
 class Certificate(CommonMixin, db.Model):
-    fingerprint = db.Column(db.String(40), index=True)
-    issuer = db.Column(db.String(25))
-    subject = db.Column(db.String(25))
-    s_crt = db.Column(db.String(2000))
-    s_prv = db.Column(db.String(2000))
-    role = db.Column(db.String(10))
-
-    def asdict(self):
-        return {c.name: getattr(self, c.name) for c in self.__table__.columns}
+    fingerprint: Mapped[Optional[str]] = mapped_column(String(40), index=True)
+    issuer: Mapped[Optional[str]] = mapped_column(String(25))
+    subject: Mapped[Optional[str]] = mapped_column(String(25))
+    s_crt: Mapped[Optional[str]] = mapped_column(Text)
+    s_prv: Mapped[Optional[str]] = mapped_column(Text)
+    role: Mapped[Optional[str]] = mapped_column(String(10))
 
 
 # Plan basically is the action for one experiment,
 # such as waiting, go, pause, resume, end
 class Plan(CommonMixin, db.Model):
-    action = db.Column(db.String(10))
-    effective_time = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
-    exp_id = db.Column(db.Integer, db.ForeignKey("experiment.id"), nullable=False)
-
-    def asdict(self):
-        return {c.name: getattr(self, c.name) for c in self.__table__.columns}
+    action: Mapped[Optional[str]] = mapped_column(String(10))
+    effective_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    exp_id: Mapped[int] = mapped_column(ForeignKey("experiment.id"))
+    experiment: Mapped[Experiment] = relationship(back_populates="plans")
 
 
 class VitalSignCustomField(CustomFieldMixin, db.Model):
-    vital_sign_id = db.Column(db.Integer, db.ForeignKey("vital_sign.id"), nullable=False)
-
-    def asdict(self):
-        return {c.name: getattr(self, c.name) for c in self.__table__.columns}
+    vital_sign_id: Mapped[int] = mapped_column(ForeignKey("vital_sign.id"))
+    vital_sign: Mapped[VitalSign] = relationship(back_populates="custom_field_list")
 
 
-class VitalSign(db.Model):
-    id = db.Column(db.Integer, primary_key=True)
-    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
-    participant_id = db.Column(db.Integer, db.ForeignKey("participant.id"), nullable=False)
-    custom_field_list = db.relationship("VitalSignCustomField", lazy=True, backref=db.backref("vital_sign"))
-
-    def asdict(self):
-        return {c.name: getattr(self, c.name) for c in self.__table__.columns}
+class VitalSign(AsDictMixin, db.Model):
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    participant_id: Mapped[int] = mapped_column(ForeignKey("participant.id"))
+    participant: Mapped[Participant] = relationship(back_populates="vital_signs")
+    custom_field_list: Mapped[List[VitalSignCustomField]] = relationship(back_populates="vital_sign")

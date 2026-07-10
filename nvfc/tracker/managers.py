@@ -1,5 +1,8 @@
 import uuid
 from datetime import datetime
+
+from sqlalchemy import select
+
 from ..utils.cert_utils import SimpleCert
 from . import db
 from .models import (
@@ -14,15 +17,26 @@ from .models import (
     SubmissionCustomField,
     VitalSign,
     VitalSignCustomField,
+    utcnow,
 )
 
 
+def _pem_str(value):
+    return value.decode("utf-8") if isinstance(value, bytes) else value
+
+
+def _pem_bytes(value):
+    return value.encode("utf-8") if isinstance(value, str) else value
+
+
 def get_custom_field(model, id):
-    cf_list = model.query.get(id).custom_field_list
+    instance = db.session.get(model, id)
+    if instance is None:
+        return None
     custom_field = dict()
-    for cf in cf_list:
+    for cf in instance.custom_field_list:
         if cf.value_type == "bool":
-            custom_field[cf.key_name] = True if cf.value_string == "True" else False
+            custom_field[cf.key_name] = cf.value_string == "True"
         elif cf.value_type == "int":
             custom_field[cf.key_name] = int(cf.value_string)
         elif cf.value_type == "float":
@@ -33,25 +47,18 @@ def get_custom_field(model, id):
 
 
 def get_exp_by_key_tuple(exp_name, *key_tuple):
-    _exp = (
-        Experiment.query.join(Study)
+    return db.session.scalars(
+        select(Experiment)
+        .join(Study)
         .join(Project)
-        .filter(Project.name == key_tuple[0])
-        .filter(Study.name == key_tuple[1])
-        .filter(Experiment.name == exp_name)
-        .first()
-    )
-    return _exp
+        .where(Project.name == key_tuple[0], Study.name == key_tuple[1], Experiment.name == exp_name)
+    ).first()
 
 
 def get_pct_by_key_tuple(*key_tuple):
-    _pct = (
-        Participant.query.join(Project)
-        .filter(Project.name == key_tuple[0])
-        .filter(Participant.name == key_tuple[2])
-        .first()
-    )
-    return _pct
+    return db.session.scalars(
+        select(Participant).join(Project).where(Project.name == key_tuple[0], Participant.name == key_tuple[2])
+    ).first()
 
 
 class SubmissionManager:
@@ -65,16 +72,17 @@ class SubmissionManager:
             return None
         id = str(uuid.uuid4())
         blob_id = str(uuid.uuid4())
-        custom_field = kwargs.pop("custom_field", {})
-        parent_id_list = kwargs.pop("parent_id_list", [])
+        custom_field = kwargs.pop("custom_field", None) or {}
+        parent_id_list = kwargs.pop("parent_id_list", None) or []
         submission = Submission(id=id, blob_id=blob_id, state="registered", pct_id=_pct.id, exp_id=_exp.id)
-        if parent_id_list:
-            for parent_id in parent_id_list:
-                submission.parents.append(Submission.query.get(parent_id))
+        for parent_id in parent_id_list:
+            parent = db.session.get(Submission, parent_id)
+            if parent is None:
+                db.session.rollback()
+                return None
+            submission.parents.append(parent)
         for k, v in custom_field.items():
-            sub_cf = SubmissionCustomField(
-                key_name=k, value_type=v.__class__.__name__, value_string=str(v), submission_id=id
-            )
+            sub_cf = SubmissionCustomField(key_name=k, value_type=v.__class__.__name__, value_string=str(v), sub_id=id)
             db.session.add(sub_cf)
         db.session.add(submission)
         db.session.commit()
@@ -82,65 +90,78 @@ class SubmissionManager:
 
     @staticmethod
     def update_state(blob_id, state):
-        _sub = Submission.query.filter_by(blob_id=blob_id).first()
+        _sub = db.session.scalars(select(Submission).filter_by(blob_id=blob_id)).first()
         if not _sub:
             return None
         _sub.state = state
-        db.session.add(_sub)
         db.session.commit()
         return _sub
 
     @staticmethod
     def get_custom_field(sub_id):
-        _custom_field = get_custom_field(Submission, sub_id)
-        return _custom_field
+        return get_custom_field(Submission, sub_id)
 
     @staticmethod
-    def get_all(exp, *key_tuple):
-        _exp = Experiment.query.filter_by(name=exp, project=key_tuple[0], study=key_tuple[1]).first()
-        _all = Submission.query.filter_by(experiment=_exp).all()
-        return _all
+    def get_all(exp_name, *key_tuple):
+        _exp = get_exp_by_key_tuple(exp_name, *key_tuple)
+        if not _exp:
+            return []
+        return db.session.scalars(
+            select(Submission).where(Submission.exp_id == _exp.id).order_by(Submission.created_at)
+        ).all()
 
     @staticmethod
     def get_parents(sub_id):
-        _parent_list = Submission.query.get(sub_id).parents
-        return _parent_list
+        _sub = db.session.get(Submission, sub_id)
+        return _sub.parents if _sub else []
 
     @staticmethod
     def get_children(sub_id):
-        _child_list = Submission.query.get(sub_id).children
-        return _child_list
+        _sub = db.session.get(Submission, sub_id)
+        return _sub.children if _sub else []
 
     @staticmethod
     def get_root(exp_name, *key_tuple):
         _exp = get_exp_by_key_tuple(exp_name, *key_tuple)
         if not _exp:
             return None
-        _root_sub = Submission.query.filter_by(exp_id=_exp.id).order_by(Submission.created_at).first()
-        return _root_sub
+        return db.session.scalars(
+            select(Submission).where(Submission.exp_id == _exp.id).order_by(Submission.created_at).limit(1)
+        ).first()
 
 
 class CertAdm:
     @staticmethod
-    def store_new_entry(issuer, subject, **kwargs):
+    def store_new_entry(issuer, subject, cert_type=None, **kwargs):
+        if not subject:
+            return None
+        my_cert = SimpleCert(subject)
         if issuer is None:
-            my_cert = SimpleCert(subject, ca=True)
+            cert_type = cert_type or "root"
         else:
-            cert = CertManager.get_cert(subject=issuer)
-            root = SimpleCert(subject, ca=True, s_crt=cert.s_crt, s_prv=cert.s_prv)
-            my_cert = SimpleCert(subject)
-            my_cert.set_issuer_simple_cert(root)
-        my_cert.create_cert()
+            issuer_entry = CertAdm.get_cert(subject=issuer)
+            if issuer_entry is None:
+                return None
+            issuer_cert = SimpleCert(issuer, s_crt=_pem_bytes(issuer_entry.s_crt), s_prv=_pem_bytes(issuer_entry.s_prv))
+            my_cert.set_issuer_simple_cert(issuer_cert)
+            cert_type = cert_type or "client"
+        my_cert.create_cert(cert_type)
         my_cert.serialize()
-        cert = Certificate(issuer=issuer, subject=subject, s_crt=my_cert.s_crt, s_prv=my_cert.s_prv)
+        cert = Certificate(
+            issuer=issuer or subject,
+            subject=subject,
+            s_crt=_pem_str(my_cert.s_crt),
+            s_prv=_pem_str(my_cert.s_prv),
+            role=cert_type,
+            fingerprint=my_cert.sha1_fingerprint_str,
+        )
         db.session.add(cert)
         db.session.commit()
         return cert
 
     @staticmethod
     def get_cert(subject):
-        _cert = Certificate.query.filter_by(subject=subject).first()
-        return _cert
+        return db.session.scalars(select(Certificate).filter_by(subject=subject)).first()
 
 
 class SystemManager:
@@ -153,75 +174,86 @@ class SystemManager:
 
 class StudyAdm:
     @staticmethod
-    def insert_entry(study_name, *key_tuple, **kwargs):
-        _prj = Project.query.filter_by(name=key_tuple[0]).first()
-        if not _prj:
+    def upsert(project_name, study_name, participant_names=None):
+        if not project_name or not study_name:
             return None
-        _pct_name_list = kwargs.pop("participants")
-        if not _pct_name_list:
-            return None
-        _study = Study(name=study_name, project_id=_prj.id)
-        for name in _pct_name_list:
-            _pct = Participant.query.filter_by(name=name).first()
-            if not _pct:
-                return None
-            _study.participants.append(_pct)
-        db.session.add(_study)
+        _prj = db.session.scalars(select(Project).filter_by(name=project_name)).first()
+        if _prj is None:
+            _prj = Project(name=project_name)
+            db.session.add(_prj)
+            db.session.flush()
+        _study = db.session.scalars(select(Study).filter_by(name=study_name, project_id=_prj.id)).first()
+        if _study is None:
+            _study = Study(name=study_name, project_id=_prj.id)
+            db.session.add(_study)
+            db.session.flush()
+        for name in participant_names or []:
+            _pct = db.session.scalars(select(Participant).filter_by(name=name, project_id=_prj.id)).first()
+            if _pct is None:
+                _pct = Participant(name=name, project_id=_prj.id)
+                db.session.add(_pct)
+                db.session.flush()
+            if _pct not in _study.participants:
+                _study.participants.append(_pct)
         db.session.commit()
         return _study
 
 
 class PlanAdm:
     @staticmethod
-    def insert_entry(plan_name, exp_name, study_name, project_name, **kwargs):
-        adm_tuple = (project_name, study_name, "")
-        _exp = get_exp_by_key_tuple(exp_name, *adm_tuple)
-        _eff_time = datetime.fromisoformat(kwargs.get("effective_time"))
-        _action = kwargs.get("action")
-        plan = Plan(name=plan_name, effective_time=_eff_time, exp_id=_exp.id, action=_action)
+    def insert_entry(plan_name=None, exp_name=None, study_name=None, project_name=None, **kwargs):
+        if not (exp_name and study_name and project_name):
+            return None
+        _exp = get_exp_by_key_tuple(exp_name, project_name, study_name, "")
+        if not _exp:
+            return None
+        raw_time = kwargs.get("effective_time")
+        _eff_time = datetime.fromisoformat(raw_time) if raw_time else utcnow()
+        plan = Plan(name=plan_name, effective_time=_eff_time, exp_id=_exp.id, action=kwargs.get("action"))
         db.session.add(plan)
         db.session.commit()
         return plan
 
     @staticmethod
     def get_current_plan(exp_name, study_name, project_name):
-        _exp = get_exp_by_key_tuple(exp_name, *(project_name, study_name, ""))
+        _exp = get_exp_by_key_tuple(exp_name, project_name, study_name, "")
         if not _exp:
             return None
-        plan = Plan.query.filter_by(exp_id=_exp.id).order_by(Plan.id.desc()).first()
-        return plan
+        return db.session.scalars(select(Plan).where(Plan.exp_id == _exp.id).order_by(Plan.id.desc()).limit(1)).first()
 
 
 class ExpAdm:
     @staticmethod
-    def insert_entry(exp_name, study_name, project_name, **kwargs):
-        _study = Study.query.filter_by(name=study_name).join(Project).filter(Project.name == project_name).first()
-        blob_id = str(uuid.uuid4())
-        _exp = Experiment(name=exp_name, study_id=_study.id, blob_id=blob_id)
+    def insert_entry(exp_name, study_name, project_name, participants=None, **kwargs):
+        _study = db.session.scalars(
+            select(Study).join(Project).where(Study.name == study_name, Project.name == project_name)
+        ).first()
+        if not _study:
+            return None
+        _exp = Experiment(name=exp_name, study_id=_study.id, blob_id=str(uuid.uuid4()))
         db.session.add(_exp)
         db.session.flush()
-        pct_name_role_dict = kwargs.get("participants")
-        if not pct_name_role_dict:
-            return None
-        for k, v in pct_name_role_dict.items():
-            _pct = Participant.query.filter_by(name=k).first()
-            # TODO: risky query
-            # join(Study).filter(Participant.name == k).filter(Study.name == study_name).first()
+        for pct_name, role in (participants or {}).items():
+            _pct = db.session.scalars(
+                select(Participant).filter_by(name=pct_name, project_id=_study.project_id)
+            ).first()
             if not _pct:
+                db.session.rollback()
                 return None
-            _pct_role = ParticipantRole(role=v, exp_id=_exp.id, pct_id=_pct.id)
-        _exp.participant_roles.append(_pct_role)
-        db.session.add(_exp)
+            db.session.add(ParticipantRole(name=pct_name, role=role, exp_id=_exp.id, pct_id=_pct.id))
         db.session.commit()
         return _exp
 
     @staticmethod
     def get_current_exp(study, pct):
-        _study = Study.query.filter_by(name=study).join(Participant).filter(Participant.name == pct).first()
+        _study = db.session.scalars(
+            select(Study).join(Study.participants).where(Study.name == study, Participant.name == pct)
+        ).first()
         if not _study:
             return None
-        _exp = Experiment.query.filter_by(study_id=_study.id).order_by(Experiment.id.asc()).first()
-        return _exp
+        return db.session.scalars(
+            select(Experiment).where(Experiment.study_id == _study.id).order_by(Experiment.id.asc()).limit(1)
+        ).first()
 
 
 class VitalSignManager:
@@ -230,9 +262,10 @@ class VitalSignManager:
         _pct = get_pct_by_key_tuple(*key_tuple)
         if not _pct:
             return None
-        _custom_field = kwargs.pop("vital_sign", {})
+        _custom_field = kwargs.pop("vital_sign", None) or {}
         _vital_sign = VitalSign(participant_id=_pct.id)
         db.session.add(_vital_sign)
+        db.session.flush()
         for k, v in _custom_field.items():
             _cf = VitalSignCustomField(
                 key_name=k, value_type=v.__class__.__name__, value_string=str(v), vital_sign_id=_vital_sign.id
