@@ -1,10 +1,20 @@
-from datetime import datetime
 import uuid
+from datetime import datetime
+
 from nvfc.tracker import create_app, db
 
 app = create_app("development")
 app.app_context().push()
 
+from nvfc.tracker.managers import (
+    CertAdm,
+    ExpAdm,
+    PlanAdm,
+    StudyAdm,
+    SubmissionManager,
+    SystemManager,
+    VitalSignManager,
+)
 from nvfc.tracker.models import (
     Certificate,
     Experiment,
@@ -16,16 +26,6 @@ from nvfc.tracker.models import (
     SubmissionCustomField,
     VitalSign,
     VitalSignCustomField,
-)
-
-from nvfc.tracker.managers import (
-    CertAdm,
-    PlanAdm,
-    StudyAdm,
-    ExpAdm,
-    SubmissionManager,
-    SystemManager,
-    VitalSignManager,
 )
 
 

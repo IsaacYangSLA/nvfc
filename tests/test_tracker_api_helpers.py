@@ -149,7 +149,9 @@ class TestTrackerAPIHelpers(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         payload = response.get_json()
         self.assertEqual(payload["status"], "success")
-        self.assertEqual(payload["presigned_post"], {"url": "https://s3.example/post", "fields": {"key": "prefix/blob-1"}})
+        self.assertEqual(
+            payload["presigned_post"], {"url": "https://s3.example/post", "fields": {"key": "prefix/blob-1"}}
+        )
         from_config.assert_called_once()
         self.assertEqual(from_config.call_args.kwargs["bucket_name"], "config-bucket")
         args, kwargs = fake_blob_store.calls[0]
@@ -162,8 +164,12 @@ class TestTrackerAPIHelpers(unittest.TestCase):
     def test_s3_presigned_url_converts_configuration_errors_to_bad_request(self):
         app = self.make_app()
 
-        with patch.object(apis.BlobStoreManager, "from_config", side_effect=apis.BlobStoreConfigurationError("no bucket")):
-            response = app.test_client().post("/api/v1/s3/presigned-url", json={"operation": "get", "blob_id": "blob-1"})
+        with patch.object(
+            apis.BlobStoreManager, "from_config", side_effect=apis.BlobStoreConfigurationError("no bucket")
+        ):
+            response = app.test_client().post(
+                "/api/v1/s3/presigned-url", json={"operation": "get", "blob_id": "blob-1"}
+            )
 
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.get_json(), {"status": "error", "message": "no bucket"})
@@ -174,7 +180,9 @@ class TestTrackerAPIHelpers(unittest.TestCase):
         fake_blob_store.create_presigned_access = lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("boom"))
 
         with patch.object(apis.BlobStoreManager, "from_config", return_value=fake_blob_store):
-            response = app.test_client().post("/api/v1/s3/presigned-url", json={"operation": "get", "blob_id": "blob-1"})
+            response = app.test_client().post(
+                "/api/v1/s3/presigned-url", json={"operation": "get", "blob_id": "blob-1"}
+            )
 
         self.assertEqual(response.status_code, 500)
         self.assertEqual(response.get_json(), {"status": "error", "message": "boom"})

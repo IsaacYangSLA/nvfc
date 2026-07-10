@@ -119,7 +119,6 @@ class TestTrackerAgent(unittest.TestCase):
         agent.prepare_connection()
         return agent
 
-
     def test_requires_tracker_endpoint(self):
         with self.assertRaisesRegex(ValueError, "tracker_endpoint is required"):
             TrackerAgent()

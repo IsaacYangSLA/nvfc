@@ -1,7 +1,6 @@
 import os
 from typing import Any, Dict, Optional
 
-
 DEFAULT_PRESIGNED_URL_EXPIRES_IN = 3600
 
 

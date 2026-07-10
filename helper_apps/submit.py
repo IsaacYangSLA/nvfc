@@ -1,9 +1,8 @@
 import io
 import random
-import minio
-
 from typing import Any, Dict, Optional
 
+import minio
 from requests import Request, Session
 from requests.adapters import HTTPAdapter
 
@@ -34,6 +33,7 @@ def get_all(api_end_point):
     resp = _session.send(prepared)
     return resp.json()
 
+
 random_keys = ["foo", "bar", "abc", "xyz"]
 random_values = [1, 1.0, "value", True]
 for i in range(30):
@@ -44,7 +44,11 @@ for i in range(30):
     custom_field = dict()
     for j in random.sample(random_keys, random.randint(0, 4)):
         custom_field[j] = random_values[random.randint(0, 3)]
-    payload = dict(parent_id_list=random.sample(all_id, samples), custom_field=custom_field, subject=["foo", "bar"][random.randint(0, 1)])
+    payload = dict(
+        parent_id_list=random.sample(all_id, samples),
+        custom_field=custom_field,
+        subject=["foo", "bar"][random.randint(0, 1)],
+    )
     response = submit_meta(api_end_point, payload=payload)
     my_submission = response.get("submission")
     my_submission_id = my_submission.get("id")
