@@ -28,7 +28,7 @@ setup(
             "test",
         ],
     ),
-    package_data={"": ["*.yml", "*.html"]},
+    package_data={"nvfc.tracker": ["templates/admin/*.html", "static/*.css"]},
     zip_safe=True,
     classifiers=[
         "Programming Language :: Python :: 3",

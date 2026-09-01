@@ -1,0 +1,26 @@
+{% extends "admin/base.html" %}
+{% block title %}Overview · NVFC Data{% endblock %}
+{% block heading %}Schema overview{% endblock %}
+
+{% block content %}
+  <section class="hero">
+    <div>
+      <span class="status-dot"></span>
+      <span>Database ready</span>
+    </div>
+    <p>Manage tracker records and relationships from one place. API writes and console edits use the same database.</p>
+  </section>
+
+  <section class="resource-grid" aria-label="Schema resources">
+    {% for item in resources %}
+      <a class="resource-card" href="{{ url_for('web.list_records', resource_key=item.key) }}">
+        <div class="resource-count">{{ counts[item.key] }}</div>
+        <div>
+          <h2>{{ item.title }}</h2>
+          <p>{{ item.description }}</p>
+        </div>
+        <span class="arrow" aria-hidden="true">→</span>
+      </a>
+    {% endfor %}
+  </section>
+{% endblock %}

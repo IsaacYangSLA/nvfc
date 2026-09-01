@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}NVFC Data{% endblock %}</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='admin.css') }}">
+  </head>
+  <body>
+    <aside class="sidebar">
+      <a class="brand" href="{{ url_for('web.dashboard') }}">
+        <span class="brand-mark">N</span>
+        <span><strong>NVFC</strong><small>Data console</small></span>
+      </a>
+      <nav aria-label="Data resources">
+        <a class="nav-link {% if request.endpoint == 'web.dashboard' %}active{% endif %}" href="{{ url_for('web.dashboard') }}">Overview</a>
+        <p class="nav-heading">Core</p>
+        {% for item in resources if item.key in ('projects', 'studies', 'experiments', 'participants') %}
+          <a class="nav-link {% if resource is defined and resource.key == item.key %}active{% endif %}" href="{{ url_for('web.list_records', resource_key=item.key) }}">{{ item.title }}</a>
+        {% endfor %}
+        <p class="nav-heading">Operations</p>
+        {% for item in resources if item.key in ('participant-roles', 'plans', 'submissions', 'submission-fields') %}
+          <a class="nav-link {% if resource is defined and resource.key == item.key %}active{% endif %}" href="{{ url_for('web.list_records', resource_key=item.key) }}">{{ item.title }}</a>
+        {% endfor %}
+        <p class="nav-heading">System</p>
+        {% for item in resources if item.key in ('vital-signs', 'vital-sign-fields', 'certificates') %}
+          <a class="nav-link {% if resource is defined and resource.key == item.key %}active{% endif %}" href="{{ url_for('web.list_records', resource_key=item.key) }}">{{ item.title }}</a>
+        {% endfor %}
+      </nav>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <p class="eyebrow">Shared SQLite workspace</p>
+          <h1>{% block heading %}NVFC data console{% endblock %}</h1>
+        </div>
+        {% block topbar_action %}{% endblock %}
+      </header>
+
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+          <div class="messages" aria-live="polite">
+            {% for category, message in messages %}
+              <div class="message {{ category }}">{{ message }}</div>
+            {% endfor %}
+          </div>
+        {% endif %}
+      {% endwith %}
+
+      {% block content %}{% endblock %}
+    </main>
+  </body>
+</html>

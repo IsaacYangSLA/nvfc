@@ -2,9 +2,8 @@
 set -Eeuo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/nvfc-e2e.XXXXXX")"
-LOG_DIR="${LOG_DIR:-${ROOT_DIR}/demo_logs/e2e-$(date '+%Y%m%d-%H%M%S')}"
-mkdir -p "${LOG_DIR}"
+WORK_DIR=""
+LOG_DIR="${LOG_DIR:-}"
 
 TRACKER_HOST="${TRACKER_HOST:-127.0.0.1}"
 if [[ -z "${TRACKER_PORT:-}" ]]; then
@@ -19,17 +18,29 @@ PY
 fi
 TRACKER_URL="http://${TRACKER_HOST}:${TRACKER_PORT}"
 
-MINIO_HOST="${MINIO_HOST:-127.0.0.1}"
-MINIO_PORT="${MINIO_PORT:-19000}"
-MINIO_CONSOLE_PORT="${MINIO_CONSOLE_PORT:-19001}"
-MINIO_IMAGE="${MINIO_IMAGE:-quay.io/minio/minio:latest}"
-MINIO_CONTAINER="${MINIO_CONTAINER:-nvfc-e2e-minio}"
-
-AWS_ACCESS_KEY_ID="${AWS_ACCESS_KEY_ID:-nvfcdemo}"
-AWS_SECRET_ACCESS_KEY="${AWS_SECRET_ACCESS_KEY:-nvfcdemo123}"
 AWS_REGION="${AWS_REGION:-us-east-1}"
 S3_BUCKET_NAME="${S3_BUCKET_NAME:-nvfc-e2e-demo}"
-S3_ENDPOINT_URL="http://${MINIO_HOST}:${MINIO_PORT}"
+if [[ -n "${S3_ENDPOINT_URL:-${CEPH_RGW_ENDPOINT:-}}" ]]; then
+  S3_BACKEND="ceph-rgw"
+  S3_ENDPOINT_URL="${S3_ENDPOINT_URL:-${CEPH_RGW_ENDPOINT:-}}"
+  S3_ENDPOINT_URL="${S3_ENDPOINT_URL%/}"
+  S3_CREATE_BUCKET="${S3_CREATE_BUCKET:-0}"
+  if [[ -z "${AWS_ACCESS_KEY_ID:-}" || -z "${AWS_SECRET_ACCESS_KEY:-}" ]]; then
+    printf 'set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY for Ceph RGW\n' >&2
+    exit 2
+  fi
+else
+  S3_BACKEND="minio"
+  MINIO_HOST="${MINIO_HOST:-127.0.0.1}"
+  MINIO_PORT="${MINIO_PORT:-19000}"
+  MINIO_CONSOLE_PORT="${MINIO_CONSOLE_PORT:-19001}"
+  MINIO_IMAGE="${MINIO_IMAGE:-quay.io/minio/minio:latest}"
+  MINIO_CONTAINER="${MINIO_CONTAINER:-nvfc-e2e-minio}"
+  AWS_ACCESS_KEY_ID="${AWS_ACCESS_KEY_ID:-nvfcdemo}"
+  AWS_SECRET_ACCESS_KEY="${AWS_SECRET_ACCESS_KEY:-nvfcdemo123}"
+  S3_ENDPOINT_URL="http://${MINIO_HOST}:${MINIO_PORT}"
+  S3_CREATE_BUCKET="1"
+fi
 
 DEMO_PROJECT="${DEMO_PROJECT:-demo-project}"
 DEMO_STUDY="${DEMO_STUDY:-demo-study}"
@@ -74,11 +85,13 @@ cleanup() {
 
   if [[ "$code" -ne 0 ]]; then
     printf '\n[e2e] demo failed; recent tracker log:\n' >&2
-    if [[ -f "${WORK_DIR}/tracker.log" ]]; then
+    if [[ -n "${WORK_DIR}" && -f "${WORK_DIR}/tracker.log" ]]; then
       tail -n 80 "${WORK_DIR}/tracker.log" >&2 || true
     fi
-    printf '\n[e2e] recent minio log:\n' >&2
-    docker logs --tail 80 "${MINIO_CONTAINER}" >&2 || true
+    if [[ "${S3_BACKEND}" == "minio" ]]; then
+      printf '\n[e2e] recent minio log:\n' >&2
+      docker logs --tail 80 "${MINIO_CONTAINER}" >&2 || true
+    fi
   fi
 
   if [[ -n "${TRACKER_PID}" ]] && kill -0 "${TRACKER_PID}" >/dev/null 2>&1; then
@@ -91,8 +104,12 @@ cleanup() {
   if [[ -n "${MINIO_LOG_PID}" ]] && kill -0 "${MINIO_LOG_PID}" >/dev/null 2>&1; then
     kill "${MINIO_LOG_PID}" >/dev/null 2>&1 || true
   fi
-  docker rm -f "${MINIO_CONTAINER}" >/dev/null 2>&1 || true
-  rm -rf "${WORK_DIR}"
+  if [[ "${S3_BACKEND}" == "minio" ]]; then
+    docker rm -f "${MINIO_CONTAINER}" >/dev/null 2>&1 || true
+  fi
+  if [[ -n "${WORK_DIR}" ]]; then
+    rm -rf "${WORK_DIR}"
+  fi
 
   if [[ "$code" -eq 0 ]]; then
     info "demo shutdown complete"
@@ -102,9 +119,16 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-for cmd in docker go curl python; do
+for cmd in go python; do
   require_cmd "$cmd"
 done
+if [[ "${S3_BACKEND}" == "minio" ]]; then
+  require_cmd docker
+fi
+
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/nvfc-e2e.XXXXXX")"
+LOG_DIR="${LOG_DIR:-${ROOT_DIR}/demo_logs/e2e-$(date '+%Y%m%d-%H%M%S')}"
+mkdir -p "${LOG_DIR}"
 
 cat >"${WORK_DIR}/demo_helper.py" <<'PY'
 import base64
@@ -465,27 +489,37 @@ export S3_BUCKET_NAME
 export AWS_ACCESS_KEY_ID
 export AWS_SECRET_ACCESS_KEY
 export AWS_REGION
+export S3_CREATE_BUCKET
 export DEMO_PROJECT
 export DEMO_STUDY
 export DEMO_EXPERIMENT
 export MODEL_PAYLOAD
 export LOG_DIR
 
-info "starting MinIO on ${S3_ENDPOINT_URL}"
-docker rm -f "${MINIO_CONTAINER}" >/dev/null 2>&1 || true
-docker run -d \
-  --name "${MINIO_CONTAINER}" \
-  -p "${MINIO_HOST}:${MINIO_PORT}:9000" \
-  -p "${MINIO_HOST}:${MINIO_CONSOLE_PORT}:9001" \
-  -e "MINIO_ROOT_USER=${AWS_ACCESS_KEY_ID}" \
-  -e "MINIO_ROOT_PASSWORD=${AWS_SECRET_ACCESS_KEY}" \
-  "${MINIO_IMAGE}" \
-  server /data --console-address ":9001" >/dev/null
-docker logs -f "${MINIO_CONTAINER}" 2>&1 | stream_prefixed "minio" &
-MINIO_LOG_PID=$!
+if [[ "${S3_BACKEND}" == "minio" ]]; then
+  info "starting MinIO on ${S3_ENDPOINT_URL}"
+  docker rm -f "${MINIO_CONTAINER}" >/dev/null 2>&1 || true
+  docker run -d \
+    --name "${MINIO_CONTAINER}" \
+    -p "${MINIO_HOST}:${MINIO_PORT}:9000" \
+    -p "${MINIO_HOST}:${MINIO_CONSOLE_PORT}:9001" \
+    -e "MINIO_ROOT_USER=${AWS_ACCESS_KEY_ID}" \
+    -e "MINIO_ROOT_PASSWORD=${AWS_SECRET_ACCESS_KEY}" \
+    "${MINIO_IMAGE}" \
+    server /data --console-address ":9001" >/dev/null
+  docker logs -f "${MINIO_CONTAINER}" 2>&1 | stream_prefixed "minio" &
+  MINIO_LOG_PID=$!
+  python "${WORK_DIR}/demo_helper.py" wait-minio
+else
+  info "using Ceph RGW S3 endpoint ${S3_ENDPOINT_URL}"
+fi
 
-python "${WORK_DIR}/demo_helper.py" wait-minio
-python "${WORK_DIR}/demo_helper.py" create-bucket
+if [[ "${S3_CREATE_BUCKET}" == "1" ]]; then
+  info "creating S3 bucket ${S3_BUCKET_NAME}"
+  python "${WORK_DIR}/demo_helper.py" create-bucket
+else
+  info "using pre-created Ceph RGW bucket ${S3_BUCKET_NAME}"
+fi
 
 info "building Go tracker"
 GOCACHE="${GOCACHE:-${WORK_DIR}/go-build-cache}" go build -o "${WORK_DIR}/nvfc-server" "${ROOT_DIR}/cmd/nvfc-server"

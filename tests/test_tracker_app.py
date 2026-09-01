@@ -10,7 +10,7 @@ class TestTrackerApp(unittest.TestCase):
         app = create_app("testing")
 
         self.assertTrue(app.testing)
-        self.assertEqual(set(app.blueprints), {"admin", "routine", "s3", "submission", "system"})
+        self.assertEqual(set(app.blueprints), {"admin", "routine", "s3", "submission", "system", "web"})
         self.assertIsInstance(app.json, CustomJSONProvider)
 
     def test_custom_json_provider_serializes_dates_models_and_iterables(self):

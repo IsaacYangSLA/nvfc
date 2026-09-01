@@ -1,0 +1,48 @@
+{% extends "admin/base.html" %}
+{% block title %}{{ resource.title }} · NVFC Data{% endblock %}
+{% block heading %}{{ resource.title }}{% endblock %}
+{% block topbar_action %}
+  <a class="button primary" href="{{ url_for('web.create_record', resource_key=resource.key) }}">New {{ resource.singular }}</a>
+{% endblock %}
+
+{% block content %}
+  <p class="page-description">{{ resource.description }}</p>
+  <section class="table-panel">
+    {% if records %}
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              {% for field_name in resource.list_fields %}
+                <th>{{ field_name | replace('_id', '') | replace('_', ' ') | title }}</th>
+              {% endfor %}
+              <th><span class="sr-only">Actions</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for record in records %}
+              <tr>
+                {% for field_name in resource.list_fields %}
+                  <td class="{% if field_name in ('id', 'blob_id', 'fingerprint') %}mono{% endif %}">{{ format_value(record, field_name) }}</td>
+                {% endfor %}
+                <td class="actions">
+                  <a class="text-action" href="{{ url_for('web.edit_record', resource_key=resource.key, record_id=record.id) }}">Edit</a>
+                  <form method="post" action="{{ url_for('web.delete_record', resource_key=resource.key, record_id=record.id) }}" onsubmit="return confirm('Delete this {{ resource.singular }}? Related records may prevent deletion.');">
+                    <button class="text-action danger" type="submit">Delete</button>
+                  </form>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <div class="empty-state">
+        <div class="empty-icon">＋</div>
+        <h2>No {{ resource.title | lower }} yet</h2>
+        <p>Create the first {{ resource.singular }} to populate this table.</p>
+        <a class="button primary" href="{{ url_for('web.create_record', resource_key=resource.key) }}">New {{ resource.singular }}</a>
+      </div>
+    {% endif %}
+  </section>
+{% endblock %}

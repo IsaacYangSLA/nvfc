@@ -1,0 +1,63 @@
+{% extends "admin/base.html" %}
+{% set editing = record is not none and record.id is not none and request.endpoint == 'web.edit_record' %}
+{% block title %}{{ 'Edit' if editing else 'New' }} {{ resource.singular }} · NVFC Data{% endblock %}
+{% block heading %}{{ 'Edit' if editing else 'New' }} {{ resource.singular }}{% endblock %}
+
+{% block content %}
+  <div class="form-layout">
+    <form class="record-form" method="post">
+      <div class="form-card">
+        <div class="form-card-heading">
+          <h2>Record details</h2>
+          <p>{{ resource.description }}</p>
+        </div>
+
+        <div class="fields-grid">
+          {% for item in resource.fields %}
+            <div class="form-field {% if item.kind in ('textarea', 'secret') %}wide{% endif %}">
+              <label for="{{ item.name }}">{{ item.label }}{% if item.required %}<span class="required">Required</span>{% endif %}</label>
+              {% if item.kind == 'select' %}
+                <select id="{{ item.name }}" name="{{ item.name }}" {% if item.required %}required{% endif %}>
+                  <option value="">— Select —</option>
+                  {% for option in field_options(item) %}
+                    <option value="{{ option.id }}" {% if field_value(record, item) == option.id|string %}selected{% endif %}>{{ option_label(option) }}</option>
+                  {% endfor %}
+                </select>
+              {% elif item.kind == 'textarea' %}
+                <textarea id="{{ item.name }}" name="{{ item.name }}" rows="5" placeholder="{{ item.placeholder }}" {% if item.required %}required{% endif %}>{{ field_value(record, item) }}</textarea>
+              {% elif item.kind == 'secret' %}
+                <textarea id="{{ item.name }}" name="{{ item.name }}" rows="6" placeholder="Paste private key PEM">{% if not editing %}{{ field_value(record, item) }}{% endif %}</textarea>
+              {% else %}
+                <input id="{{ item.name }}" name="{{ item.name }}" type="{{ 'datetime-local' if item.kind == 'datetime' else 'text' }}" value="{{ field_value(record, item) }}" placeholder="{{ item.placeholder }}" {% if item.required %}required{% endif %}>
+              {% endif %}
+              {% if item.help_text %}<small>{{ item.help_text }}</small>{% endif %}
+            </div>
+          {% endfor %}
+
+          {% for relationship in resource.relationships %}
+            <div class="form-field wide">
+              <label for="{{ relationship.name }}">{{ relationship.label }}</label>
+              <select id="{{ relationship.name }}" name="{{ relationship.name }}" multiple size="6">
+                {% for option in relationship_options(relationship, record) %}
+                  <option value="{{ option.id }}" {% if option.id|string in selected_relationships[relationship.name] %}selected{% endif %}>{{ option_label(option) }}</option>
+                {% endfor %}
+              </select>
+              <small>{{ relationship.help_text }} Hold Ctrl or Command to select multiple records.</small>
+            </div>
+          {% endfor %}
+        </div>
+      </div>
+
+      <div class="form-actions">
+        <a class="button secondary" href="{{ url_for('web.list_records', resource_key=resource.key) }}">Cancel</a>
+        <button class="button primary" type="submit">{{ 'Save changes' if editing else 'Create record' }}</button>
+      </div>
+    </form>
+
+    <aside class="form-note">
+      <h2>Shared data</h2>
+      <p>Changes made here are immediately visible to tracker API clients using this application instance.</p>
+      <p>Foreign-key checks protect records that are still in use.</p>
+    </aside>
+  </div>
+{% endblock %}

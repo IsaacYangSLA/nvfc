@@ -6,6 +6,7 @@ class Config:
     SQLALCHEMY_TRACK_MODIFICATIONS = False
     S3_BUCKET_NAME = os.environ.get("S3_BUCKET_NAME") or os.environ.get("BLOB_BUCKET_NAME")
     S3_ENDPOINT_URL = os.environ.get("S3_ENDPOINT_URL") or os.environ.get("AWS_S3_ENDPOINT_URL")
+    S3_ADDRESSING_STYLE = os.environ.get("S3_ADDRESSING_STYLE")
     S3_KEY_PREFIX = os.environ.get("S3_KEY_PREFIX", "")
     S3_PRESIGNED_URL_EXPIRES_IN = int(os.environ.get("S3_PRESIGNED_URL_EXPIRES_IN", "3600"))
 

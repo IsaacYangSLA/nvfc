@@ -176,7 +176,49 @@ class TestBlobStoreManager(unittest.TestCase):
         self.assertEqual(manager.bucket_name, "env-bucket")
         self.assertEqual(manager.endpoint_url, "https://env-s3.example")
         self.assertEqual(manager.region_name, "us-west-2")
+        self.assertEqual(manager.addressing_style, "path")
         self.assertEqual(manager.expires_in, DEFAULT_PRESIGNED_URL_EXPIRES_IN)
+
+    def test_ceph_endpoint_defaults_to_path_style(self):
+        with patch.dict(
+            "os.environ",
+            {
+                "S3_BUCKET_NAME": "ceph-bucket",
+                "S3_ENDPOINT_URL": "https://rgw.example.test",
+            },
+            clear=True,
+        ):
+            manager = BlobStoreManager.from_config({})
+
+        self.assertEqual(manager.addressing_style, "path")
+
+    def test_explicit_addressing_style_is_preserved(self):
+        with patch.dict(
+            "os.environ",
+            {
+                "S3_BUCKET_NAME": "ceph-bucket",
+                "S3_ENDPOINT_URL": "https://rgw.example.test",
+                "S3_ADDRESSING_STYLE": "virtual",
+            },
+            clear=True,
+        ):
+            manager = BlobStoreManager.from_config({})
+
+        self.assertEqual(manager.addressing_style, "virtual")
+
+    def test_ceph_presigned_url_uses_path_style(self):
+        manager = BlobStoreManager(
+            "ceph-bucket",
+            endpoint_url="https://rgw.example.test",
+            region_name="us-east-1",
+            access_key_id="access",
+            secret_access_key="secret",
+            addressing_style="path",
+        )
+
+        result = manager.create_presigned_access("get", "blob-id")
+
+        self.assertTrue(result["url"].startswith("https://rgw.example.test/ceph-bucket/blob-id?"))
 
     def test_client_is_created_lazily_with_boto3_options(self):
         boto3 = Mock()
@@ -193,14 +235,15 @@ class TestBlobStoreManager(unittest.TestCase):
             client = manager.client
 
         self.assertIs(client, boto3.client.return_value)
-        boto3.client.assert_called_once_with(
-            "s3",
-            region_name="us-west-2",
-            endpoint_url="http://localhost:9000",
-            aws_access_key_id="access",
-            aws_secret_access_key="secret",
-            aws_session_token="token",
-        )
+        boto3.client.assert_called_once()
+        call_args, call_kwargs = boto3.client.call_args
+        self.assertEqual(call_args, ("s3",))
+        self.assertEqual(call_kwargs["region_name"], "us-west-2")
+        self.assertEqual(call_kwargs["endpoint_url"], "http://localhost:9000")
+        self.assertEqual(call_kwargs["aws_access_key_id"], "access")
+        self.assertEqual(call_kwargs["aws_secret_access_key"], "secret")
+        self.assertEqual(call_kwargs["aws_session_token"], "token")
+        self.assertEqual(call_kwargs["config"].s3["addressing_style"], "auto")
 
     def test_requires_bucket_name(self):
         with self.assertRaises(BlobStoreConfigurationError):

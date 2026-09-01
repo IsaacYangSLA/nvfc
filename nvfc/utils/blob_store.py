@@ -17,6 +17,7 @@ class BlobStoreManager:
         access_key_id: Optional[str] = None,
         secret_access_key: Optional[str] = None,
         session_token: Optional[str] = None,
+        addressing_style: str = "auto",
         expires_in: int = DEFAULT_PRESIGNED_URL_EXPIRES_IN,
         client: Optional[Any] = None,
     ):
@@ -28,21 +29,25 @@ class BlobStoreManager:
         self.access_key_id = access_key_id
         self.secret_access_key = secret_access_key
         self.session_token = session_token
+        self.addressing_style = addressing_style
         self.expires_in = int(expires_in or DEFAULT_PRESIGNED_URL_EXPIRES_IN)
         self._client = client
 
     @classmethod
     def from_config(cls, config: Dict[str, Any], bucket_name: Optional[str] = None):
+        endpoint_url = (
+            config.get("S3_ENDPOINT_URL")
+            or config.get("AWS_S3_ENDPOINT_URL")
+            or os.environ.get("S3_ENDPOINT_URL")
+            or os.environ.get("AWS_S3_ENDPOINT_URL")
+        )
         return cls(
             bucket_name=bucket_name
             or config.get("S3_BUCKET_NAME")
             or config.get("BLOB_BUCKET_NAME")
             or os.environ.get("S3_BUCKET_NAME")
             or os.environ.get("BLOB_BUCKET_NAME"),
-            endpoint_url=config.get("S3_ENDPOINT_URL")
-            or config.get("AWS_S3_ENDPOINT_URL")
-            or os.environ.get("S3_ENDPOINT_URL")
-            or os.environ.get("AWS_S3_ENDPOINT_URL"),
+            endpoint_url=endpoint_url,
             region_name=config.get("AWS_REGION")
             or config.get("AWS_DEFAULT_REGION")
             or os.environ.get("AWS_REGION")
@@ -51,6 +56,9 @@ class BlobStoreManager:
             access_key_id=config.get("AWS_ACCESS_KEY_ID") or os.environ.get("AWS_ACCESS_KEY_ID"),
             secret_access_key=config.get("AWS_SECRET_ACCESS_KEY") or os.environ.get("AWS_SECRET_ACCESS_KEY"),
             session_token=config.get("AWS_SESSION_TOKEN") or os.environ.get("AWS_SESSION_TOKEN"),
+            addressing_style=config.get("S3_ADDRESSING_STYLE")
+            or os.environ.get("S3_ADDRESSING_STYLE")
+            or ("path" if endpoint_url else "auto"),
             expires_in=config.get("S3_PRESIGNED_URL_EXPIRES_IN")
             or os.environ.get("S3_PRESIGNED_URL_EXPIRES_IN")
             or DEFAULT_PRESIGNED_URL_EXPIRES_IN,
@@ -61,10 +69,14 @@ class BlobStoreManager:
         if self._client is None:
             try:
                 import boto3
+                from botocore.config import Config
             except ImportError as exc:
                 raise BlobStoreConfigurationError("boto3 is required to create pre-signed URLs.") from exc
 
-            client_kwargs = {"region_name": self.region_name}
+            client_kwargs = {
+                "region_name": self.region_name,
+                "config": Config(s3={"addressing_style": self.addressing_style}),
+            }
             if self.endpoint_url:
                 client_kwargs["endpoint_url"] = self.endpoint_url
             if self.access_key_id and self.secret_access_key:
